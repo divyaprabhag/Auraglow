@@ -1,3 +1,4 @@
+//blogController.js
 const pool = require("../db/connection");
 
 // ✅ Fetch all blogs with like counts + user-specific liked status

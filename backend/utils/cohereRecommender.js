@@ -1,3 +1,4 @@
+//utils/cohereRecommender.js
 const cohere = require("cohere-ai");
 cohere.init(process.env.COHERE_API_KEY);
 const products = require("../data/products.json"); // path to your JSON file

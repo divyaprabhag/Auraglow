@@ -1,3 +1,4 @@
+//adminUserController.js
 const pool = require("../db/connection");
 const bcrypt = require("bcrypt");
 const sendMail = require("../utils/sendMail");
@@ -66,16 +67,43 @@ exports.updateUser = async (req, res) => {
   }
 };
 
-// ✅ DELETE user
+// // ✅ DELETE user
+// exports.deleteUser = async (req, res) => {
+//   if (!req.user || req.user.role !== "admin") {
+//     return res.status(403).json({ message: "Access denied" });
+//   }
+
+//   const { id } = req.params;
+//   try {
+//     await pool.query("DELETE FROM users WHERE id = ?", [id]);
+//     res.json({ message: "User deleted" });
+//   } catch (err) {
+//     console.error("Error deleting user:", err);
+//     res.status(500).json({ error: "Server error" });
+//   }
+// };
+
+
+
+// ✅ DELETE user with related records
 exports.deleteUser = async (req, res) => {
   if (!req.user || req.user.role !== "admin") {
     return res.status(403).json({ message: "Access denied" });
   }
 
   const { id } = req.params;
+
   try {
+    // 1️⃣ Delete related data from child tables
+    await pool.query("DELETE FROM blog_likes WHERE user_id = ?", [id]);
+    // Add other related tables here, for example:
+    // await pool.query("DELETE FROM orders WHERE user_id = ?", [id]);
+    // await pool.query("DELETE FROM user_feedback WHERE user_id = ?", [id]);
+
+    // 2️⃣ Delete the user
     await pool.query("DELETE FROM users WHERE id = ?", [id]);
-    res.json({ message: "User deleted" });
+
+    res.json({ message: "User and all related records deleted successfully" });
   } catch (err) {
     console.error("Error deleting user:", err);
     res.status(500).json({ error: "Server error" });

@@ -1,11 +1,7 @@
+//skinController.js
 const fs = require("fs");
 const path = require("path");
 const pool = require("../db/connection");
-const { CohereClient } = require("cohere-ai");
-
-const cohere = new CohereClient({
-  token: process.env.COHERE_API_KEY,
-});
 
 // ✅ Analyze and Recommend Products using Cohere AI
 exports.analyzeSkin = async (req, res) => {
@@ -44,77 +40,148 @@ exports.analyzeSkin = async (req, res) => {
     );
     const products = JSON.parse(productData);
 
-    // 3. Create prompt for Cohere AI
-    const prompt = `
-User Skincare Details:
-Age: ${form.age}
-Skin Type: ${form.skinType}
-Concerns: ${form.concerns}
-Sun Exposure: ${form.sunExposure}
-Water Intake: ${form.waterIntake}
-Sleep Hours: ${form.sleepHours}
-Sunscreen: ${form.sunscreen}
-Location: ${form.location}
-Allergies: ${form.allergies}
-Routine: ${form.routine}
-Stress Level: ${form.stressLevel}
+    // 3. Rule-based recommendation (offline, no external model)
+    const userSkinType = String(form.skinType || "").toLowerCase();
+    const userConcerns = String(form.concerns || "")
+      .toLowerCase()
+      .split(/[,/]| and | & |\n|\s+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const sunExposure = String(form.sunExposure || "").toLowerCase();
+    const waterIntake = String(form.waterIntake || "").toLowerCase();
+    const ageNum = Number(form.age || 0) || 0;
+    const usesSunscreen = String(form.sunscreen || "").toLowerCase();
 
-Based on the above data, choose the top 3 most suitable products from the list below:
-${products
-  .map((p, i) => `\n${i + 1}. ${p.name} - ${p.description}`)
-  .join("\n")}
+    const concernKeywordsBySkinType = {
+      oily: ["oil control", "mattify", "acne", "pore", "sebum"],
+      dry: ["hydration", "dryness", "moistur", "soothing", "calming", "aloe"],
+      sensitive: ["soothing", "calming", "sensitive", "aloe", "gentle"],
+      combination: ["hydration", "oil control", "balance"],
+      normal: ["hydration", "glow", "gentle"],
+    };
 
-For each recommended product, give a short reason why it suits the user.
-
-Respond in this format:
-[
-  {
-    "name": "Product Name",
-    "reason": "Short explanation"
-  },
-  ...
-]
-`;
-
-    // 4. Ask Cohere (SDK v5+)
-    const response = await cohere.generate({
-      model: "command-r-plus",
-      prompt,
-      maxTokens: 500,
-      temperature: 0.7,
-    });
-
-    const text = response.generations?.[0]?.text || "";
-
-    // 5. Extract JSON from response
-    const start = text.indexOf("[");
-    const end = text.lastIndexOf("]") + 1;
-    const jsonPart = text.slice(start, end);
-
-    let aiRecommendations = [];
-    try {
-      aiRecommendations = JSON.parse(jsonPart);
-    } catch (err) {
-      console.error("❌ Error parsing AI response:", err.message);
+    function tokenizePurpose(purpose) {
+      return String(purpose || "")
+        .toLowerCase()
+        .split(/[,/]| and | & |\n|\s+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
     }
 
-    // 6. Merge with product data for full info
-    const recommendations = aiRecommendations.map((rec) => {
-      const matched = products.find(
-        (p) => p.name.toLowerCase() === rec.name.toLowerCase()
-      );
-      if (matched) {
-        return {
-          ...matched,
-          reason: rec.reason,
-        };
-      } else {
-        return {
-          name: rec.name,
-          reason: rec.reason,
-        };
+    function scoreProduct(product) {
+      const purposeTokens = tokenizePurpose(product.purpose);
+
+      let score = 0;
+
+      // Concern matches
+      const matchedConcerns = new Set();
+      for (const c of userConcerns) {
+        if (c && purposeTokens.some((t) => t.includes(c) || c.includes(t))) {
+          matchedConcerns.add(c);
+          score += 3; // direct concern match is strong
+        }
       }
-    });
+
+      // Skin type heuristics
+      const skinHints = concernKeywordsBySkinType[userSkinType] || [];
+      for (const hint of skinHints) {
+        if (purposeTokens.some((t) => t.includes(hint))) {
+          score += 2;
+        }
+      }
+
+      // Sun exposure and sunscreen habits
+      if (sunExposure.includes("high") || usesSunscreen.includes("no")) {
+        if (purposeTokens.some((t) => t.includes("sun") || t.includes("spf"))) {
+          score += 2;
+        }
+      }
+
+      // Low water intake favors hydration
+      if (waterIntake.includes("low") || waterIntake.includes("1") || waterIntake.includes("<")) {
+        if (purposeTokens.some((t) => t.includes("hydration") || t.includes("dryness") || t.includes("moistur"))) {
+          score += 2;
+        }
+      }
+
+      // Age favors anti-aging above 30
+      if (ageNum >= 30) {
+        if (purposeTokens.some((t) => t.includes("anti-aging") || t.includes("wrinkle") || t.includes("firm"))) {
+          score += 2;
+        }
+      }
+
+      // Mild boost for products with higher rating
+      const ratingNum = Number(product.rating || 0) || 0;
+      score += Math.min(2, Math.max(0, ratingNum - 3.5));
+
+      return { score, matchedConcerns: Array.from(matchedConcerns), purposeTokens };
+    }
+
+    function buildReason(product, analysis) {
+      const clauses = [];
+
+      // Primary concern-driven clause
+      if (analysis.matchedConcerns.length > 0) {
+        const listed = analysis.matchedConcerns.slice(0, 2).join(" and ");
+        if (product.type) {
+          clauses.push(`Addresses ${listed} with a ${String(product.type).toLowerCase()} formula`);
+        } else {
+          clauses.push(`Addresses ${listed}`);
+        }
+      }
+
+      // Skin type suitability clause
+      const purposeHas = (kw) => analysis.purposeTokens.some((t) => t.includes(kw));
+      if (userSkinType === "oily" && (purposeHas("oil") || purposeHas("matt"))) {
+        clauses.push("helps control excess oil and shine for oily skin");
+      }
+      if (userSkinType === "dry" && (purposeHas("hydration") || purposeHas("dry"))) {
+        clauses.push("boosts long-lasting hydration for dry skin");
+      }
+      if (userSkinType === "sensitive" && (purposeHas("sooth") || purposeHas("calm") || purposeHas("gentle"))) {
+        clauses.push("uses a gentle, calming blend suitable for sensitive skin");
+      }
+      if (userSkinType === "combination" && (purposeHas("balance") || purposeHas("oil") || purposeHas("hydration"))) {
+        clauses.push("balances T‑zone oil with lightweight hydration for combination skin");
+      }
+
+      // Contextual boosters
+      if ((sunExposure.includes("high") || usesSunscreen.includes("no")) && (purposeHas("sun") || purposeHas("spf"))) {
+        clauses.push("adds support against high sun exposure");
+      }
+      if ((waterIntake.includes("low") || waterIntake.includes("1") || waterIntake.includes("<")) && (purposeHas("hydration") || purposeHas("moistur"))) {
+        clauses.push("replenishes moisture to offset low water intake");
+      }
+      if (ageNum >= 30 && (purposeHas("anti-aging") || purposeHas("wrinkle") || purposeHas("firm"))) {
+        clauses.push("supports early anti‑aging needs");
+      }
+
+      // Fallback: use product description if no personalized clauses
+      if (clauses.length === 0) {
+        return product.description || "Suitable based on your skin profile.";
+      }
+
+      // Turn clauses into 1–2 natural sentences
+      const first = clauses[0];
+      const second = clauses.find((c, idx) => idx > 0 && c !== first);
+      const firstSentence = first.endsWith(".") ? first : `${first}.`;
+
+      if (!second) {
+        return firstSentence;
+      }
+
+      const secondSentence = second.endsWith(".") ? second : `${second}.`;
+      return `${firstSentence} ${secondSentence}`;
+    }
+
+    const analyzed = products.map((p) => ({ product: p, analysis: scoreProduct(p) }));
+    analyzed.sort((a, b) => b.analysis.score - a.analysis.score);
+    const top = analyzed.slice(0, 3).map(({ product, analysis }) => ({
+      ...product,
+      reason: buildReason(product, analysis),
+    }));
+    const recommendations = top;
 
     res.status(200).json({
       success: true,

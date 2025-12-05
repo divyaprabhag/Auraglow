@@ -1,4 +1,4 @@
-
+//middleware/authMiddleware.js
 const jwt = require("jsonwebtoken");
 
 // ✅ Cookie-based auth middleware

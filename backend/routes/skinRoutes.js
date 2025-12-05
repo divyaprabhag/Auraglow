@@ -1,3 +1,4 @@
+//skinRoutes.js
 const express = require("express");
 const router = express.Router();
 const { authMiddleware, verifyAdmin } = require("../middleware/authMiddleware");

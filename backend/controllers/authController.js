@@ -1,3 +1,4 @@
+//authController.js
 const pool = require("../db/connection");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
